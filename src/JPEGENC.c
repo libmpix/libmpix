@@ -1607,6 +1607,111 @@ uint32_t *pU32;
         pU32++;
     }
 }
+void JPEGGetMCU(unsigned char *pSrc, int iPitch, signed char *pMCU);
+void JPEGSample16(unsigned char *pSrc, signed char *pMCU, int lsize, int cx, int cy);
+void JPEGSampleYUYV(unsigned char *pSrc, signed char *pMCU, int lsize, int cx, int cy);
+void JPEGSample24(unsigned char *pSrc, signed char *pMCU, int lsize, int cx, int cy);
+void JPEGSample24RGB(unsigned char *pSrc, signed char *pMCU, int lsize, int cx, int cy);
+void JPEGSample32(unsigned char *pSrc, signed char *pMCU, int lsize, int cx, int cy);
+
+static void JPEGCopyClampedTile(unsigned char *pDst, int iDstPitch, const unsigned char *pSrc,
+                                int iSrcPitch, int iValidWidth, int iValidHeight,
+                                int iTileWidth, int iTileHeight, int iBytesPerPixel)
+{
+    int x, y;
+    int iLastX = iValidWidth > 0 ? iValidWidth - 1 : 0;
+    int iLastY = iValidHeight > 0 ? iValidHeight - 1 : 0;
+
+    for (y = 0; y < iTileHeight; y++) {
+        int sy = (y < iValidHeight) ? y : iLastY;
+        const unsigned char *pRow = pSrc + sy * iSrcPitch;
+        unsigned char *pOut = pDst + y * iDstPitch;
+
+        for (x = 0; x < iTileWidth; x++) {
+            int sx = (x < iValidWidth) ? x : iLastX;
+
+            memcpy(&pOut[x * iBytesPerPixel], &pRow[sx * iBytesPerPixel], iBytesPerPixel);
+        }
+    }
+}
+
+static void JPEGCopyClampedTileYUYV(unsigned char *pDst, int iDstPitch, const unsigned char *pSrc,
+                                    int iSrcPitch, int iValidWidth, int iValidHeight,
+                                    int iTileWidth, int iTileHeight)
+{
+    int x, y;
+    int iLastY = iValidHeight > 0 ? iValidHeight - 1 : 0;
+    int iPairLimit = iValidWidth > 1 ? iValidWidth - 2 : 0;
+
+    for (y = 0; y < iTileHeight; y++) {
+        int sy = (y < iValidHeight) ? y : iLastY;
+        const unsigned char *pRow = pSrc + sy * iSrcPitch;
+        unsigned char *pOut = pDst + y * iDstPitch;
+
+        for (x = 0; x < iTileWidth; x += 2) {
+            int sx0 = (x < iValidWidth) ? x : iValidWidth - 1;
+            int sx1 = (x + 1 < iValidWidth) ? x + 1 : iValidWidth - 1;
+            int pair0 = sx0 & ~1;
+            int pair1 = sx1 & ~1;
+            const unsigned char *p0;
+            const unsigned char *p1;
+
+            if (pair0 > iPairLimit) {
+                pair0 = iPairLimit;
+            }
+            if (pair1 > iPairLimit) {
+                pair1 = iPairLimit;
+            }
+
+            p0 = pRow + pair0 * 2;
+            p1 = pRow + pair1 * 2;
+
+            pOut[0] = p0[(sx0 & 1) ? 2 : 0];
+            pOut[1] = p0[1];
+            pOut[2] = p1[(sx1 & 1) ? 2 : 0];
+            pOut[3] = p0[3];
+            pOut += 4;
+        }
+    }
+}
+
+static void JPEGGetMCU11Edge(unsigned char *pImage, JPEGE_IMAGE *pPage, int iPitch, int iValidWidth, int iValidHeight)
+{
+    signed char *pMCUData = pPage->MCUc;
+
+    memset(pMCUData, 0, sizeof(pPage->MCUc));
+    if (pPage->ucPixelType == JPEGE_PIXEL_GRAYSCALE) {
+        unsigned char scratch[8 * 8];
+
+        JPEGCopyClampedTile(scratch, 8, pImage, iPitch, iValidWidth, iValidHeight, 8, 8, 1);
+        JPEGGetMCU(scratch, 8, pMCUData);
+    } else if (pPage->ucPixelType == JPEGE_PIXEL_RGB565) {
+        unsigned char scratch[8 * 8 * 2];
+
+        JPEGCopyClampedTile(scratch, 8 * 2, pImage, iPitch, iValidWidth, iValidHeight, 8, 8, 2);
+        JPEGSample16(scratch, pMCUData, 8 * 2, 8, 8);
+    } else if (pPage->ucPixelType == JPEGE_PIXEL_RGB888) {
+        unsigned char scratch[8 * 8 * 3];
+
+        JPEGCopyClampedTile(scratch, 8 * 3, pImage, iPitch, iValidWidth, iValidHeight, 8, 8, 3);
+        JPEGSample24(scratch, pMCUData, 8 * 3, 8, 8);
+    } else if (pPage->ucPixelType == JPEGE_PIXEL_RGB24) {
+        unsigned char scratch[8 * 8 * 3];
+
+        JPEGCopyClampedTile(scratch, 8 * 3, pImage, iPitch, iValidWidth, iValidHeight, 8, 8, 3);
+        JPEGSample24RGB(scratch, pMCUData, 8 * 3, 8, 8);
+    } else if (pPage->ucPixelType == JPEGE_PIXEL_YUYV) {
+        unsigned char scratch[8 * 8 * 2];
+
+        JPEGCopyClampedTileYUYV(scratch, 8 * 2, pImage, iPitch, iValidWidth, iValidHeight, 8, 8);
+        JPEGSampleYUYV(scratch, pMCUData, 8 * 2, 8, 8);
+    } else {
+        unsigned char scratch[8 * 8 * 4];
+
+        JPEGCopyClampedTile(scratch, 8 * 4, pImage, iPitch, iValidWidth, iValidHeight, 8, 8, 4);
+        JPEGSample32(scratch, pMCUData, 8 * 4, 8, 8);
+    }
+}
 
 
 void JPEGGetMCU22(unsigned char *pImage, JPEGE_IMAGE *pPage, int iPitch)
@@ -1964,18 +2069,31 @@ void FlushCode(PIL_CODE *pPC)
 int JPEGAddMCU(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, uint8_t *pPixels, int iPitch)
 {
     int bSparse;
+    int iValidWidth, iValidHeight;
 
     if (pEncode->y >= pJPEG->iHeight) {
         // the image is already complete or was not initialized properly
         pJPEG->iError = JPEGE_INVALID_PARAMETER;
         return JPEGE_INVALID_PARAMETER;
     }
+    iValidWidth = pJPEG->iWidth - pEncode->x;
+    if (iValidWidth > pEncode->cx) {
+        iValidWidth = pEncode->cx;
+    }
+    iValidHeight = pJPEG->iHeight - pEncode->y;
+    if (iValidHeight > pEncode->cy) {
+        iValidHeight = pEncode->cy;
+    }
     if (pJPEG->ucPixelType == JPEGE_PIXEL_GRAYSCALE) {
-        JPEGGetMCU(pPixels, iPitch, pJPEG->MCUc);
+        if (iValidWidth == pEncode->cx && iValidHeight == pEncode->cy) {
+            JPEGGetMCU(pPixels, iPitch, pJPEG->MCUc);
+        } else {
+            JPEGGetMCU11Edge(pPixels, pJPEG, iPitch, iValidWidth, iValidHeight);
+        }
         JPEGFDCT(pJPEG->MCUc, pJPEG->MCUs);
         bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
         pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
-        if (pEncode->x >= (pJPEG->iWidth - pEncode->cx)) { // end of the row?
+        if (pEncode->x + pEncode->cx >= pJPEG->iWidth) { // end of the row?
             // Store the restart marker
             FlushCode(&pJPEG->pc);
             *(pJPEG->pc.pOut)++ = 0xff; // store restart marker
@@ -1992,7 +2110,11 @@ int JPEGAddMCU(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, uint8_t *pPixels, int iP
         } // grayscale
     } else { // color
         if (pJPEG->ucSubSample == JPEGE_SUBSAMPLE_444) {
-            JPEGGetMCU11(pPixels, pJPEG, iPitch);
+            if (iValidWidth == pEncode->cx && iValidHeight == pEncode->cy) {
+                JPEGGetMCU11(pPixels, pJPEG, iPitch);
+            } else {
+                JPEGGetMCU11Edge(pPixels, pJPEG, iPitch, iValidWidth, iValidHeight);
+            }
             JPEGFDCT(&pJPEG->MCUc[0*DCTSIZE], pJPEG->MCUs);
             // Y
             bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
@@ -2026,7 +2148,7 @@ int JPEGAddMCU(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, uint8_t *pPixels, int iP
             bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 1);
             pJPEG->iDCPred2 = JPEGEncodeMCU(1, pJPEG, pJPEG->MCUs, pJPEG->iDCPred2, bSparse);
         } // 420 subsample
-        if (pEncode->x >= (pJPEG->iWidth - pEncode->cx)) { // end of the row?
+        if (pEncode->x + pEncode->cx >= pJPEG->iWidth) { // end of the row?
             // Store the restart marker
             FlushCode(&pJPEG->pc);
             *(pJPEG->pc.pOut)++ = 0xff; // store restart marker
@@ -2055,6 +2177,93 @@ int JPEGAddMCU(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, uint8_t *pPixels, int iP
     }
     return JPEGE_SUCCESS;
 } /* JPEGAddMCU() */
+
+int JPEGAddMCUFromBuffer(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode)
+{
+    int bSparse;
+
+    if (pEncode->y >= pJPEG->iHeight) {
+        pJPEG->iError = JPEGE_INVALID_PARAMETER;
+        return JPEGE_INVALID_PARAMETER;
+    }
+
+    if (pJPEG->ucPixelType == JPEGE_PIXEL_GRAYSCALE) {
+        JPEGFDCT(pJPEG->MCUc, pJPEG->MCUs);
+        bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
+        pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
+        if (pEncode->x + pEncode->cx >= pJPEG->iWidth) {
+            FlushCode(&pJPEG->pc);
+            *(pJPEG->pc.pOut)++ = 0xff;
+            *(pJPEG->pc.pOut)++ = (unsigned char) (0xd0 + (pJPEG->iRestart & 7));
+            pJPEG->iRestart++;
+            pJPEG->iDCPred0 = 0;
+            pEncode->x = 0;
+            pEncode->y += pEncode->cy;
+            if (pEncode->y >= pJPEG->iHeight && pJPEG->pOutput != NULL) {
+                pJPEG->iDataSize = (int)(pJPEG->pc.pOut - pJPEG->pOutput);
+            }
+        } else {
+            pEncode->x += pEncode->cx;
+        }
+    } else {
+        if (pJPEG->ucSubSample == JPEGE_SUBSAMPLE_444) {
+            JPEGFDCT(&pJPEG->MCUc[0*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
+            pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[1*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 1);
+            pJPEG->iDCPred1 = JPEGEncodeMCU(1, pJPEG, pJPEG->MCUs, pJPEG->iDCPred1, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[2*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 1);
+            pJPEG->iDCPred2 = JPEGEncodeMCU(1, pJPEG, pJPEG->MCUs, pJPEG->iDCPred2, bSparse);
+        } else {
+            JPEGFDCT(&pJPEG->MCUc[0*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
+            pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[1*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
+            pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[2*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
+            pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[3*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 0);
+            pJPEG->iDCPred0 = JPEGEncodeMCU(0, pJPEG, pJPEG->MCUs, pJPEG->iDCPred0, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[4*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 1);
+            pJPEG->iDCPred1 = JPEGEncodeMCU(1, pJPEG, pJPEG->MCUs, pJPEG->iDCPred1, bSparse);
+            JPEGFDCT(&pJPEG->MCUc[5*DCTSIZE], pJPEG->MCUs);
+            bSparse = JPEGQuantize(pJPEG, pJPEG->MCUs, 1);
+            pJPEG->iDCPred2 = JPEGEncodeMCU(1, pJPEG, pJPEG->MCUs, pJPEG->iDCPred2, bSparse);
+        }
+        if (pEncode->x + pEncode->cx >= pJPEG->iWidth) {
+            FlushCode(&pJPEG->pc);
+            *(pJPEG->pc.pOut)++ = 0xff;
+            *(pJPEG->pc.pOut)++ = (unsigned char) (0xd0 + (pJPEG->iRestart & 7));
+            pJPEG->iRestart++;
+            pJPEG->iDCPred0 = pJPEG->iDCPred1 = pJPEG->iDCPred2 = 0;
+            pEncode->x = 0;
+            pEncode->y += pEncode->cy;
+            if (pEncode->y >= pJPEG->iHeight && pJPEG->pOutput) {
+                pJPEG->iDataSize = (int)(pJPEG->pc.pOut - pJPEG->pOutput);
+            }
+        } else {
+            pEncode->x += pEncode->cx;
+        }
+    }
+    if (pJPEG->pc.pOut >= pJPEG->pHighWater) {
+        if (pJPEG->pOutput) {
+            pJPEG->iError = JPEGE_NO_BUFFER;
+            return JPEGE_NO_BUFFER;
+        } else {
+            int iLen = (int)(pJPEG->pc.pOut - pJPEG->ucFileBuf);
+            pJPEG->pfnWrite(&pJPEG->JPEGFile, pJPEG->ucFileBuf, iLen);
+            pJPEG->iDataSize += iLen;
+            pJPEG->pc.pOut = pJPEG->ucFileBuf;
+        }
+    }
+    return JPEGE_SUCCESS;
+}
 
 int JPEGAddFrame(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, uint8_t *pPixels, int iPitch)
 {
