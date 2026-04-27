@@ -207,6 +207,7 @@ int JPEGOpenFile(JPEGE_IMAGE *pJPEG, const char *szFilename);
 int JPEGEncodeBegin(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, int iWidth, int iHeight, uint8_t ucPixelType, uint8_t ucSubSample, uint8_t ucQFactor);
 int JPEGEncodeEnd(JPEGE_IMAGE *pJPEG);
 int JPEGAddMCU(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode, uint8_t *pPixels, int iPitch);
+int JPEGAddMCUFromBuffer(JPEGE_IMAGE *pJPEG, JPEGENCODE *pEncode);
 int JPEGGetLastError(JPEGE_IMAGE *pJPEG);
 #endif // __cplusplus
 
