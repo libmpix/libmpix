@@ -67,36 +67,46 @@ MPIX_FOR_EACH_OP(LUA_MPIX_IMAGE_FN)
 static int lua_mpix_set_pipeline(lua_State *L)
 {
 	enum { PIPELINE = 1 };
-	volatile int32_t *pipeline = lua_mpix_pipeline;
+	/* Element 0 holds the length, so one fewer value fits */
+	enum { MAX_LEN = LUA_MPIX_PIPELINE_SIZE - 1 };
+	int32_t values[MAX_LEN];
+	volatile int32_t *pipeline;
 	lua_Integer len;
 
-	/* Work on the inactive buffer */
-	if (pipeline == lua_mpix_pipeline_a) {
-		pipeline = lua_mpix_pipeline_b;
-	}
-	if (pipeline == lua_mpix_pipeline_b) {
-		pipeline = lua_mpix_pipeline_a;
-	}
+	luaL_checktype(L, PIPELINE, LUA_TTABLE);
 
 	lua_len(L, PIPELINE);
 	len = lua_tointeger(L, -1);
+	lua_pop(L, 1);
 
-	if (len > LUA_MPIX_PIPELINE_SIZE) {
-		luaL_error(L, "too many operations (%d), max is %d", len, pipeline[0]);
+	if (len > MAX_LEN) {
+		return luaL_error(L, "too many values (%I), max is %d", len,
+				  (int)MAX_LEN);
 	}
 
-	/* Lua 1-based offset match the pipeline array offsets as first element is the size */
-	for (int i = 1; i <= len; i++) {
+	/* Check every value before touching the pipeline */
+	for (lua_Integer i = 1; i <= len; i++) {
 		lua_Integer v;
 
 		lua_geti(L, PIPELINE, i);
 		v = luaL_checkinteger(L, -1);
+		lua_pop(L, 1);
 
 		if (v < INT32_MIN || v > INT32_MAX) {
-			luaL_error(L, "value %d not in range [%d, %d]", v, INT32_MIN, INT32_MAX);
+			return luaL_error(L, "value %I not in range [%d, %d]", v,
+					  (int)INT32_MIN, (int)INT32_MAX);
 		}
 
-		pipeline[i] = v;
+		values[i - 1] = (int32_t)v;
+	}
+
+	/* Work on the inactive buffer */
+	pipeline = (lua_mpix_pipeline == lua_mpix_pipeline_a) ? lua_mpix_pipeline_b
+							       : lua_mpix_pipeline_a;
+
+	/* Lua 1-based offset match the pipeline array offsets as first element is the size */
+	for (lua_Integer i = 1; i <= len; i++) {
+		pipeline[i] = values[i - 1];
 	}
 	pipeline[0] = len;
 
@@ -112,15 +122,20 @@ static int lua_mpix_set_ctrl(lua_State *L)
 
 	/* P1: control id */
 	lua_Integer cid = luaL_checkinteger(L, CTRL_ID);
-	if (cid < 0 || cid > MPIX_NB_CID) {
-		luaL_error(L, "CID value %d out of range [%d, %d]", cid, 0, MPIX_NB_CID - 1);
+	if (cid < 0 || cid >= MPIX_NB_CID) {
+		return luaL_error(L, "CID value %I out of range [0, %d]", cid,
+				  (int)MPIX_NB_CID - 1);
 	}
 
 	/* P2: control value */
-	int32_t value = luaL_checkinteger(L, VALUE);
+	lua_Integer value = luaL_checkinteger(L, VALUE);
+	if (value < INT32_MIN || value > INT32_MAX) {
+		return luaL_error(L, "value %I not in range [%d, %d]", value,
+				  (int)INT32_MIN, (int)INT32_MAX);
+	}
 
 	/* Apply the control to the pipeline */
-	lua_mpix_ctrls[cid] = value;
+	lua_mpix_ctrls[cid] = (int32_t)value;
 
 	return 0;
 }
@@ -253,8 +268,7 @@ void lua_mpix_set_stats(struct mpix_stats *stats)
 	if (lua_mpix_stats == &lua_mpix_stats_a) {
 		memcpy(&lua_mpix_stats_b, stats, sizeof(lua_mpix_stats_b));
 		lua_mpix_stats = &lua_mpix_stats_b;
-	}
-	if (lua_mpix_stats == &lua_mpix_stats_b) {
+	} else {
 		memcpy(&lua_mpix_stats_a, stats, sizeof(lua_mpix_stats_a));
 		lua_mpix_stats = &lua_mpix_stats_a;
 	}
